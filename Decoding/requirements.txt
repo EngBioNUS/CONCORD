@@ -1,0 +1,15 @@
+# Required dependencies for the CONCORD decoding pipeline
+# Install with:  pip install -r requirements.txt
+#
+# Minimum versions are chosen for compatibility with the scikit-learn API
+# used across the scripts (HDBSCAN as a separate package, OPTICS' xi /
+# min_cluster_size arguments, MeanShift's bin_seeding, etc.).
+
+numpy>=1.21
+pandas>=1.3
+scikit-learn>=1.0
+
+# Optional: only required if you want to use the HDBSCAN algorithm in
+# local_clustering.py or global_clustering.py. The scripts fall back
+# gracefully if hdbscan is not installed.
+hdbscan>=0.8.28

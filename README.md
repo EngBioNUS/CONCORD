@@ -1,0 +1,269 @@
+# Supplementary Software - CONCORD
+
+This repository contains the custom scripts used in the CONCORD workflow,
+covering three stages of the pipeline:
+
+1. **Nanopore read sampling** - Uniform-random subsampling of FASTQ files
+   to a fixed number of reads.
+2. **Denoising** - Per-locus base-call counting from aligned reads, with
+   Q-score filtering, producing the editing-rate matrix used downstream.
+3. **Decoding** - Converting editing rates to binary data and then to
+   digital data, via Gaussian thresholding and unsupervised clustering.
+
+## 1. Nanopore Read Sampling (`Nanopore Read Sampling/`)
+
+Subsamples exactly *K* reads uniformly at random from one or more FASTQ
+or FASTQ.GZ files. Used in the paper to standardise read depth across
+samples before alignment and downstream analysis.
+
+* Self-contained Python 3 script - only the standard library is required.
+* Accepts individual files, glob patterns, or a directory to scan.
+* Deterministic via `--seed` (global) or `--per-file-seed` (path-derived).
+* Preserves `.gz` compression on output by default.
+
+Quick example (subsample 10 000 reads from every `.fastq.gz` in a folder):
+
+```bash
+python Nanopore Read Sampling/subsample_fastq_k.py \
+  -k 10000 \
+  --in-dir /path/to/raw_fastq \
+  -o /path/to/subsamples \
+  --seed 42
+```
+
+## 2. Denoising (`Denoising/`)
+
+Walks through every read aligning to a list of requested loci on the
+reference and tallies A / T / G / C calls at two Q-score tiers (below
+the threshold, and at or above it). The above-threshold tally is used to
+compute editing rates that feed into the Decoding step.
+
+* Bash shell script.
+* Inputs: one `.fasta` reference (with `.dict`), one `.bam` alignment
+  (with `.bai`), a list of loci, and a Q-score threshold.
+* Depends on `sam2tsv` from JVarkit
+  (Lindenbaum, P. (2015). *figshare* - https://doi.org/10.6084/m9.figshare.1425030).
+* Outputs a per-read details file and a per-locus summary file.
+
+Quick example (loci 312, 807, 2058 at Q ≥ 20):
+
+```bash
+./Denoising/denoiser.sh \
+  -R ./reference.fasta \
+  -A ./alignment.bam \
+  -L "312 807 2058" \
+  -Q 20
+```
+
+See `Denoising/README.md` for setup (line endings, executable bit) and
+the full input/output specification.
+
+## 3. Decoding (`Decoding/`)
+
+The Python scripts used for converting editing rates into binary data
+and then into digital data, covering:
+
+(i) Gaussian thresholding,
+
+(ii) unsupervised clustering (local and global),
+
+(iii) majority voting across clustering methods,
+
+(iv) a decision-certainty layer based on class-conditional Gaussian
+log-likelihood ratios for redundantly encoded data.
+
+### Contents
+
+| Script | Purpose |
+| --- | --- |
+| `GaussianThresholdComputing.py` | Fit class-conditional Gaussians on the training set and compute global + per-position intersection thresholds |
+| `local_clustering.py` | Per-position unsupervised clustering (GMM / K-Means / DBSCAN / OPTICS / HDBSCAN / Mean-Shift) on new data |
+| `global_clustering.py` | Pooled-across-positions version of the same clustering step |
+| `majority_vote.py` | Per-bit majority vote across multiple binary prediction matrices |
+| `threshold_scoring.py` | Two-Writer decision-certainty layer: combines log-likelihood ratios from CBE and ABE evidence into a posterior |
+
+All scripts are self-contained command-line tools. Run any script with
+`-h`/`--help` for the full list of arguments.
+
+### Dependencies
+
+* Python ≥ 3.9
+* `numpy`
+* `pandas`
+* `scikit-learn`
+* `hdbscan` (optional - only required if you want to use the HDBSCAN
+  algorithm in `local_clustering.py` or `global_clustering.py`)
+
+Install with:
+
+```bash
+pip install -r Decoding/requirements.txt
+```
+
+Or install manually:
+
+```bash
+pip install numpy pandas scikit-learn
+pip install hdbscan   # optional
+```
+
+### Input file conventions
+
+* **Rates CSV** - a comma-separated matrix with samples (reactions) as rows
+  and encoding positions as columns. The first column is a row index
+  (sample/reaction name), the first row is the header with position names.
+  Values are editing rates as percentages in `[0, 100]`.
+* **True-labels CSV** - same shape as the rates CSV, with values `0`
+  (programmed unedited) or `1` (programmed edited). Required only for
+  training the Gaussian thresholds.
+* **Prediction CSVs** - same shape, values `0` or `1`, produced by the
+  clustering scripts and consumed by `majority_vote.py`.
+
+Rows and columns are aligned by name (index intersection), so column order
+does not need to match exactly between files.
+
+### Transforms
+
+All scripts support a `--transform` flag. The transform is applied to the
+editing-rate values before the statistical step (Gaussian fitting, clustering,
+etc.). The default used in the paper is `ln1p_ln1p`, i.e. the shifted
+double-log transformation
+
+    y = ln(1 + ln(1 + x))
+
+Available options:
+
+| Flag value | Expression |
+| --- | --- |
+| `none` | identity |
+| `logit` | stabilised logit on `x / 100` with an epsilon offset |
+| `ln1p` | `ln(1 + x)` |
+| `ln1p_ln1p` | `ln(1 + ln(1 + x))` - used in the paper |
+
+### Running the decoding stage
+
+Below are the commands used to produce the decoding results in the paper.
+Replace file names with your own. All commands assume the rates CSV is named
+`rates.csv`, the true-labels CSV (training only) is `true.csv`, and outputs
+are written to the current directory.
+
+#### 3.1 Train Gaussian thresholds (per Writer, on training data)
+
+```bash
+python Decoding/GaussianThresholdComputing.py \
+  --rates rates_train.csv \
+  --true  true_train.csv \
+  --transform ln1p_ln1p \
+  --out_json thresholds_CBE.json
+```
+
+Run this separately for each Writer (SpCas9-CBE and SpCas9-ABE), producing
+`thresholds_CBE.json` and `thresholds_ABE.json`. Each JSON contains:
+
+* `gaussian.global_thr` - a single threshold computed from the pooled data
+* `gaussian.local_thrs` - a per-position threshold for each encoding position
+* `gaussian.global_params`, `gaussian.local_params` - the fitted μ₀, σ₀, μ₁,
+  σ₁, p₀, p₁ used to compute each threshold
+* `positions` - the column order referenced by the local arrays
+
+#### 3.2 Local clustering (per Writer, on new/unlabelled data)
+
+Run each of the three algorithms used in the CONCORD majority vote:
+
+```bash
+python Decoding/local_clustering.py --rates rates_new.csv --algorithm GMM      --transform ln1p_ln1p --out_predictions preds_GMM.csv      --out_raw raw_GMM.csv      --out_params params_GMM.json
+python Decoding/local_clustering.py --rates rates_new.csv --algorithm KMeans   --transform ln1p_ln1p --out_predictions preds_KMeans.csv   --out_raw raw_KMeans.csv   --out_params params_KMeans.json
+python Decoding/local_clustering.py --rates rates_new.csv --algorithm HDBSCAN  --transform ln1p_ln1p --out_predictions preds_HDBSCAN.csv  --out_raw raw_HDBSCAN.csv  --out_params params_HDBSCAN.json
+```
+
+The remaining three algorithms (`DBSCAN`, `OPTICS`, `MeanShift`) are also
+supported and were evaluated in the paper for comparison.
+
+#### 3.3 Majority vote across clustering methods (per Writer)
+
+```bash
+python Decoding/majority_vote.py \
+  --preds preds_GMM.csv preds_HDBSCAN.csv preds_KMeans.csv \
+  --out_majority majority.csv \
+  --out_counts   vote_counts.csv \
+  --out_ties     ties.csv \
+  --tie_rule zero
+```
+
+Available tie-break rules: `zero` (default), `one`, or `file` (uses the
+values from a specified input file - pass `--tie_file <path>`).
+
+#### 3.4 Global clustering (benchmark/comparison)
+
+For the global-clustering benchmarks reported in the paper, all editing
+rates are pooled across positions and clustered once:
+
+```bash
+python Decoding/global_clustering.py \
+  --rates rates_new.csv \
+  --algorithm OPTICS \
+  --transform ln1p_ln1p \
+  --out_predictions global_preds.csv \
+  --out_raw         global_raw.csv \
+  --out_params      global_params.json
+```
+
+#### 3.5 Decision-certainty layer (redundantly encoded data, two Writers)
+
+For a single bit flagged as uncertain at encoding position `p`, where the
+CBE reaction gave rate `x1` and the ABE reaction gave rate `x2`:
+
+```bash
+python Decoding/threshold_scoring.py \
+  --json1 thresholds_CBE.json --x1 <rate_CBE> \
+  --json2 thresholds_ABE.json --x2 <rate_ABE> \
+  --position <position_name> \
+  --prior_edited 0.5 --w1 1.0 --w2 1.0 \
+  --prob_threshold 0.5 --gray_width 0.1 \
+  --csv_out certainty_calls.csv --append
+```
+
+`--append` lets you accumulate all uncertain-bit calls into a single CSV.
+The output CSV contains per-Writer posteriors under local and global
+parameters, per-Writer log-likelihood ratios, the combined logit and
+posterior, the gray-zone decision (`edited` / `unedited` / `ambiguous`),
+and which Writer contributed the stronger evidence
+(`|wᵢ · LLRᵢ|`, the larger one wins).
+
+### Decoding output file summary
+
+| File | Produced by | Contents |
+| --- | --- | --- |
+| `thresholds_*.json` | `GaussianThresholdComputing.py` | Global and per-position thresholds with fitted Gaussian parameters |
+| `preds_*.csv` | `local_clustering.py`, `global_clustering.py` | Binary (0/1) predictions, shape `samples × positions` |
+| `raw_*.csv` | `local_clustering.py`, `global_clustering.py` | Raw cluster labels (before mapping to binary); `-1` marks noise for density-based methods |
+| `params_*.json` | `local_clustering.py`, `global_clustering.py` | Per-position algorithm parameters actually used |
+| `majority.csv` | `majority_vote.py` | Consensus binary matrix |
+| `vote_counts.csv` | `majority_vote.py` | Number of `1` votes per cell |
+| `ties.csv` | `majority_vote.py` | `1` where votes were split, else `0` |
+| `certainty_calls.csv` | `threshold_scoring.py` | Per-uncertain-bit posteriors and decisions |
+
+### Notes on reproducibility
+
+* All algorithms with a random component (`GMM`, `K-Means`) accept a
+  `--random_state` argument, default `42`.
+* The data-adaptive hyperparameter policies for DBSCAN, OPTICS, HDBSCAN, and
+  Mean-Shift recompute parameters from the new dataset at inference time
+  using the rules described in each script's module docstring.
+* `GaussianThresholdComputing.py` is a **training** step and requires true
+  labels; `local_clustering.py` and `global_clustering.py` are **inference**
+  steps and do not.
+
+---
+
+## License
+
+This project is available under the MIT license.
+
+## Acknowledgements
+
+* National University of Singapore for research support.
+* Anthropic Claude and OpenAI ChatGPT for code drafting, inline
+  documentation, and the README. All code was designed, reviewed, tested,
+  and validated by the authors, who accept full responsibility for its
+  correctness.
