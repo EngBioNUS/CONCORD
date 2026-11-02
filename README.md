@@ -9,6 +9,8 @@ covering three stages of the pipeline:
    Q-score filtering, producing the editing-rate matrix used downstream.
 3. **Decoding** - Converting editing rates to binary data and then to
    digital data, via Gaussian thresholding and unsupervised clustering.
+4. **Clustering robustness** - How many populations local clustering needs
+   to decode a small random-access query correctly.
 
 ## 1. Nanopore Read Sampling (`Nanopore Read Sampling/`)
 
@@ -71,6 +73,56 @@ and then into digital data, covering:
 
 (iv) a decision-certainty layer based on class-conditional Gaussian
 log-likelihood ratios for redundantly encoded data.
+
+## 4. Clustering Robustness (`Clustering_Robustness/`)
+
+Local clustering (section 3.2) fits one model per position, so it needs
+enough populations at that position to separate edited from unedited.
+This analysis measures how decoding accuracy depends on that number when
+only a few samples are retrieved. A query of *m* random-access (RAM)
+samples (m = 1-6) is clustered together with *r* randomly drawn reference
+populations at the same position, and only the *m* query bits are scored.
+Each curve averages 100 random draws at every padding size.
+
+* Uses `local_clustering.py` from section 3 unmodified (a copy is included
+  so the folder runs on its own), with GMM, K-Means and HDBSCAN on
+  `ln1p_ln1p`-transformed rates and a majority-vote consensus.
+* Ships the compact sweep output, so every figure can be rebuilt in
+  minutes without re-running any clustering.
+* The full sweeps can be regenerated from the included scripts (a few
+  hours on a workstation). They are deterministic: a rerun reproduces the
+  shipped data exactly, independent of core count.
+
+### Contents
+
+| Path | Purpose |
+| --- | --- |
+| `Codes/ram_curve.py`, `Codes/ram_curve_by_m.py`, `Codes/by_m_m1.py` | Sweeps: query size m = 6, m = 2-5 and m = 1, padded with reference populations |
+| `Codes/build_100draw_views.py` | Combines the three sweeps into `results/by_m_100draws_pLF*.csv.xz` |
+| `Codes/plot_*.py`, `Codes/n_by_m.py` | Figures and the populations-needed tables |
+| `Codes/run_nice.py` | Runs a sweep at idle priority so the machine stays usable |
+| `Figures/` | All figures, one per Writer (`_pLF178`, `_pLF179`) |
+
+### Dependencies
+
+Python 3.13, with the versions pinned in `Clustering_Robustness/Codes/requirements.txt`
+(adds `matplotlib` and `openpyxl` to the Decoding dependencies):
+
+```bash
+pip install -r Clustering_Robustness/Codes/requirements.txt
+```
+
+Quick example (rebuild the accuracy-by-query-size figure for one Writer):
+
+```bash
+cd Clustering_Robustness/Codes
+python plot_by_m.py --writer 178
+```
+
+See `Clustering_Robustness/README.md` for every figure command, the
+definitions used (m, padding, k), and the exact sweep settings
+(`--draws 100 --pad-grid dense`; the script defaults differ).
+
 
 ### Contents
 
