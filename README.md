@@ -1,7 +1,7 @@
 # Supplementary Software - CONCORD
 
 This repository contains the custom scripts used in the CONCORD workflow,
-covering three stages of the pipeline:
+covering five stages of the pipeline:
 
 1. **Nanopore read sampling** - Uniform-random subsampling of FASTQ files
    to a fixed number of reads.
@@ -11,6 +11,8 @@ covering three stages of the pipeline:
    digital data, via Gaussian thresholding and unsupervised clustering.
 4. **Clustering robustness** - How many populations local clustering needs
    to decode a small random-access query correctly.
+5. **Error analysis** - Characterising the decoded bit errors and
+   estimating the error-correction overhead needed to recover the data.
 
 ## 1. Nanopore Read Sampling (`Nanopore Read Sampling/`)
 
@@ -26,7 +28,7 @@ samples before alignment and downstream analysis.
 Quick example (subsample 10 000 reads from every `.fastq.gz` in a folder):
 
 ```bash
-python Nanopore Read Sampling/subsample_fastq_k.py \
+python "Nanopore Read Sampling/subsample_fastq_k.py" \
   -k 10000 \
   --in-dir /path/to/raw_fastq \
   -o /path/to/subsamples \
@@ -73,56 +75,6 @@ and then into digital data, covering:
 
 (iv) a decision-certainty layer based on class-conditional Gaussian
 log-likelihood ratios for redundantly encoded data.
-
-## 4. Clustering Robustness (`Clustering_Robustness/`)
-
-Local clustering (section 3.2) fits one model per position, so it needs
-enough populations at that position to separate edited from unedited.
-This analysis measures how decoding accuracy depends on that number when
-only a few samples are retrieved. A query of *m* random-access (RAM)
-samples (m = 1-6) is clustered together with *r* randomly drawn reference
-populations at the same position, and only the *m* query bits are scored.
-Each curve averages 100 random draws at every padding size.
-
-* Uses `local_clustering.py` from section 3 unmodified (a copy is included
-  so the folder runs on its own), with GMM, K-Means and HDBSCAN on
-  `ln1p_ln1p`-transformed rates and a majority-vote consensus.
-* Ships the compact sweep output, so every figure can be rebuilt in
-  minutes without re-running any clustering.
-* The full sweeps can be regenerated from the included scripts (a few
-  hours on a workstation). They are deterministic: a rerun reproduces the
-  shipped data exactly, independent of core count.
-
-### Contents
-
-| Path | Purpose |
-| --- | --- |
-| `Codes/ram_curve.py`, `Codes/ram_curve_by_m.py`, `Codes/by_m_m1.py` | Sweeps: query size m = 6, m = 2-5 and m = 1, padded with reference populations |
-| `Codes/build_100draw_views.py` | Combines the three sweeps into `results/by_m_100draws_pLF*.csv.xz` |
-| `Codes/plot_*.py`, `Codes/n_by_m.py` | Figures and the populations-needed tables |
-| `Codes/run_nice.py` | Runs a sweep at idle priority so the machine stays usable |
-| `Figures/` | All figures, one per Writer (`_pLF178`, `_pLF179`) |
-
-### Dependencies
-
-Python 3.13, with the versions pinned in `Clustering_Robustness/Codes/requirements.txt`
-(adds `matplotlib` and `openpyxl` to the Decoding dependencies):
-
-```bash
-pip install -r Clustering_Robustness/Codes/requirements.txt
-```
-
-Quick example (rebuild the accuracy-by-query-size figure for one Writer):
-
-```bash
-cd Clustering_Robustness/Codes
-python plot_by_m.py --writer 178
-```
-
-See `Clustering_Robustness/README.md` for every figure command, the
-definitions used (m, padding, k), and the exact sweep settings
-(`--draws 100 --pad-grid dense`; the script defaults differ).
-
 
 ### Contents
 
@@ -305,6 +257,147 @@ and which Writer contributed the stronger evidence
 * `GaussianThresholdComputing.py` is a **training** step and requires true
   labels; `local_clustering.py` and `global_clustering.py` are **inference**
   steps and do not.
+
+## 4. Clustering Robustness (`Clustering_Robustness/`)
+
+Local clustering (section 3.2) fits one model per position, so it needs
+enough populations at that position to separate edited from unedited.
+This analysis measures how decoding accuracy depends on that number when
+only a few samples are retrieved. A query of *m* random-access (RAM)
+samples (m = 1-6) is clustered together with *r* randomly drawn reference
+populations at the same position, and only the *m* query bits are scored.
+Each curve averages 100 random draws at every padding size.
+
+* Uses `local_clustering.py` from section 3 unmodified (a copy is included
+  so the folder runs on its own), with GMM, K-Means and HDBSCAN on
+  `ln1p_ln1p`-transformed rates and a majority-vote consensus.
+* Ships the compact sweep output, so every figure can be rebuilt in
+  minutes without re-running any clustering.
+* The full sweeps can be regenerated from the included scripts (a few
+  hours on a workstation). They are deterministic: a rerun reproduces the
+  shipped data exactly, independent of core count.
+
+### Contents
+
+| Path | Purpose |
+| --- | --- |
+| `Codes/ram_curve.py`, `Codes/ram_curve_by_m.py`, `Codes/by_m_m1.py` | Sweeps: query size m = 6, m = 2-5 and m = 1, padded with reference populations |
+| `Codes/build_100draw_views.py` | Combines the three sweeps into `results/by_m_100draws_pLF*.csv.xz` |
+| `Codes/plot_*.py`, `Codes/n_by_m.py` | Figures and the populations-needed tables |
+| `Codes/run_nice.py` | Runs a sweep at idle priority so the machine stays usable |
+| `Figures/` | All figures, one per Writer (`_pLF178`, `_pLF179`) |
+
+### Dependencies
+
+Python 3.13, with the versions pinned in `Clustering_Robustness/Codes/requirements.txt`
+(adds `matplotlib` and `openpyxl` to the Decoding dependencies):
+
+```bash
+pip install -r Clustering_Robustness/Codes/requirements.txt
+```
+
+Quick example (rebuild the accuracy-by-query-size figure for one Writer):
+
+```bash
+cd Clustering_Robustness/Codes
+python plot_by_m.py --writer 178
+```
+
+See `Clustering_Robustness/README.md` for every figure command, the
+definitions used (m, padding, k), and the exact sweep settings
+(`--draws 100 --pad-grid dense`; the script defaults differ).
+
+## 5. Error Analysis (`Error_Analysis/`)
+
+Two scripts that take the decoded bits from section 3 and compare them
+with the programmed bits. The first describes the errors; the second
+uses those error rates to estimate how much error-correction code (ECC)
+overhead would be needed to recover the data.
+
+* Both read the same input file (format below), so one file per Writer
+  runs through both scripts.
+* Both are deterministic via `--seed` (default `2026`).
+
+### Contents
+
+| Script | Purpose |
+| --- | --- |
+| `error_distribution.py` | Bit-error rate, false-negative and false-positive rates, a one-sided Fisher exact test for FNR > FPR, and a goodness-of-fit test of an independent, position-specific error model |
+| `ecc_simulation.py` | Monte Carlo estimate of how often binary BCH and byte-wise Reed-Solomon codes of length 255 could correct every codeword, across a range of parity sizes, and the smallest overhead that meets each target recovery probability |
+
+### Dependencies
+
+* Python ≥ 3.9
+* `numpy`
+* `scipy` (only for `error_distribution.py`)
+
+```bash
+pip install -r Error_Analysis/requirements.txt
+```
+
+### Input file
+
+A single CSV holding two binary tables side by side, separated by one
+empty column:
+
+```
+sample_id,P1,P2,...,Pm,,sample_id,P1,P2,...,Pm
+S1,1,0,...,1,,S1,1,0,...,0
+S2,0,1,...,0,,S2,0,1,...,0
+```
+
+* Left table: programmed bits (ground truth). Right table: predicted bits,
+  e.g. `majority.csv` from section 3.3.
+* Position headers must match exactly in both tables, and the sample ID
+  must match on every row. Every cell must be `0` or `1`.
+
+### 5.1 Error distribution
+
+```bash
+python Error_Analysis/error_distribution.py errors_input.csv --simulations 20000
+```
+
+Prints to the console:
+
+* the overall bit-error rate (BER), FNR (programmed `1` read as `0`) and
+  FPR (programmed `0` read as `1`);
+* a one-sided Fisher exact test of whether FNR exceeds FPR;
+* the number of populations with 0, 1 and ≥ 2 errors, observed against
+  the number expected if each position fails independently at its own
+  rate (a Poisson-binomial model), with a parametric-bootstrap p-value.
+  A large p-value means the data are consistent with independent errors;
+  it does not show what causes them.
+
+Writes `error_analysis_results.csv` (observed and expected number of
+populations for each error count) to the current directory.
+
+### 5.2 Error-correction overhead
+
+```bash
+python Error_Analysis/ecc_simulation.py errors_input.csv --trials 10000
+```
+
+The script estimates per-position FNR and FPR from the input (Jeffreys
+smoothing, `--smoothing 0.5`, so a position with no observed errors is
+not treated as error-free). It then encodes the programmed bits with each
+code, flips bits independently at those rates and counts a trial as a
+success when no codeword has more errors than the code is guaranteed to
+correct. This is an estimate of guaranteed correctability, not an actual
+decoder run, and it does not model correlated errors.
+
+* BCH(255, k), binary, correcting t = 1-12 bit errors per codeword
+  (`--bch-t-min`, `--bch-t-max`).
+* RS(255, k) over GF(256), with 4-60 parity bytes in steps of 4
+  (`--rs-parity-min`, `--rs-parity-max`, `--rs-parity-step`); a codeword
+  fails when more than parity/2 bytes contain an error.
+* `--file-bits N` simulates a file of N bits by repeating the programmed
+  bits, so overhead can be estimated for a larger file than the input.
+* `--codes bch` or `--codes rs` runs one family only (default `both`).
+
+| Output | Contents |
+| --- | --- |
+| `ecc_results.csv` | One row per code: overhead, number of codewords, successful trials, recovery probability and its Wilson confidence interval |
+| `ecc_overhead_thresholds.csv` | For each code family and target (`--targets`, default `0.95,0.99,0.999`), the lowest-overhead configuration that reaches it, by point estimate and by the lower confidence bound |
 
 ---
 
